@@ -1,33 +1,39 @@
 services:
-  mic-app:
-    build: .
-    container_name: mic-app
+  # Warehouse BC Go service — exposes only GET /health in CP3.
+  warehouse:
+    build:
+      context: .
+      target: runtime
+    container_name: warehouse-app
+    # Host 8081 is held by a local Windows app (WebSGD) on this machine, so we
+    # publish on 8091 instead. The service still listens on 8081 inside the
+    # container. Change back to "8081:8081" on a machine where 8081 is free.
     ports:
-      - "8088:80"
-    environment:
-      DB_HOST: mysql
-      DB_PORT: "3306"
-      DB_NAME: mic
-      DB_USER: root
-      DB_PASS: root
+      - "8091:8081"
     depends_on:
       mysql:
         condition: service_healthy
     restart: unless-stopped
 
+  # Test runner: `docker compose run --rm test`. Builds the test stage and runs go test.
+  test:
+    build:
+      context: .
+      target: test
+    profiles: ["tools"]   # not started by `up`; run on demand
+
+  # MySQL is up even though main.go does not connect to it yet: Phase 04 (CP4)
+  # gives ArticleRepository its first real implementation and reuses this file.
   mysql:
     image: mysql:8.0
-    container_name: mic-mysql
+    container_name: warehouse-mysql
     environment:
       MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: mic
+      MYSQL_DATABASE: warehouse
     ports:
       - "3306:3306"
     volumes:
-      - mic_db_data:/var/lib/mysql
-      # On first boot MySQL runs every *.sql in this dir alphabetically:
-      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
-      - ./database/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - warehouse_db_data:/var/lib/mysql
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
       interval: 5s
@@ -35,18 +41,5 @@ services:
       retries: 30
     restart: unless-stopped
 
-  adminer:
-    image: adminer:latest
-    container_name: mic-adminer
-    ports:
-      - "8082:8080"
-    environment:
-      ADMINER_DEFAULT_SERVER: mysql
-      ADMINER_DEFAULT_DB_NAME: mic
-    depends_on:
-      mysql:
-        condition: service_healthy
-    restart: unless-stopped
-
 volumes:
-  mic_db_data:
+  warehouse_db_data:
