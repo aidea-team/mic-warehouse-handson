@@ -16,7 +16,7 @@ Estimated time: ~1h in breakout rooms, then a shared restitution.
 CP1-CP5   Domain, adapters, use cases, first HTTP API
 CP6bis    You built the Strangler facade; reads and creates flow through the BC
 CP7       Who are you? (login) — and what may YOU do? (the first policy)   <-- you are here
-CP8+      Policy engines (OPA), events, observability
+CP8+      Externalized policies (Policy Manager), events, observability
 ```
 
 > **Plenary opening (before you start):** we walk the identity chain on slides — JWT anatomy,
@@ -39,7 +39,7 @@ runs your Phase 04 dual-write underneath. Two things are missing, both yours:
 
 1. **the login on the MIC side** (JavaScript, Part 1): the UI must obtain a token and send it —
    this repairs the cut and answers *who are you?*;
-2. **the first authorization policy** (Go, Part 2): a valid token opens the boundary, but it
+2. **the first authorization policy** (Rego, Part 2): a valid token opens the boundary, but it
    does not say what the caller may *do*. Alice manages the warehouse; Bob reads it. The
    policy is where that difference lives.
 
@@ -57,7 +57,8 @@ MIC UI ──POST /api/articles + Bearer──> BC: authenticated, but... may YO
 | `AuthContext` + correlation headers on every response | `middleware/` (given) |
 | Your Phase 04 dual-write + legacy ACL, under the API | `repositories/`, `main.go` (given) |
 | Login overlay injected before MIC's `app.js` | `mic-integration/auth-overlay.js` — **STARTER, Part 1** |
-| The authorization policy | `middleware/policy.go` → `Can` — **STARTER, Part 2** |
+| The authorization policy | `policies/warehouse.rego` — **STARTER, Part 2** |
+| Policy evaluation: OPA embedded in the BC, `Can` builds the input document | `policies/policy.go`, `middleware/policy.go` (given) |
 | Test suite (policy tests ship red) | `middleware/*_test.go` |
 | Integrated stack: MIC + IAM + BC + adapter + facade + Adminer | `mic-integration/docker-compose.auth.yml` |
 
@@ -110,36 +111,41 @@ MIC UI ──POST /api/articles + Bearer──> BC: authenticated, but... may YO
 ✅ **Green when:** before login the Articoli screen fails with `401`; after **Login Alice**
 (or Bob) it loads, with the identity visible in the response headers.
 
-### ▸ Part 2 — Write the first policy (`middleware/policy.go`)
+### ▸ Part 2 — Write the first policy (`policies/warehouse.rego`)
 
 Alice is the warehouse manager; Bob reads reports. Both are *authenticated* — but should Bob
 be able to **create** articles? Try it: logged in as Alice, use **Nuovo articolo** in the UI
 (or any create request). Expected right now: `403 forbidden` — **even for Alice**. The policy
-exists, it is wired on the create route, and it denies everything, because nobody wrote it yet:
+exists, it is wired on the create route (the BC compiles `policies/warehouse.rego` in and asks
+it for every decision), and it denies everything, because nobody wrote the rules yet:
 
-```go
-func Can(ac *AuthContext, action string) bool {
-    return false // deny everything until you build it
-}
+```rego
+default allow := false # deny everything until you build it
 ```
 
-Note the family resemblance with the auth checklist: the bouncer checked which *application*
-asked for the token; the policy checks what *this identity* may do. Same shape — a list and a
-default — one level up. The rules (the TODO comment in the file spells them out):
+The policy is not Go: it is **Rego**, the policy language of OPA (Open Policy Agent), the same
+language TeamSystem policies are written in. The BC sends it an input document (`action` +
+`principal`, the shape is in the file's header comment) and reads back `allow`. Note the family
+resemblance with the auth checklist: the bouncer checked which *application* asked for the
+token; the policy checks what *this identity* may do. Same shape — a list and a default — one
+level up, and this time the default is a literal line. The rules (the TODO comment in the file
+spells them out):
 
-1. no identity, no decision: a nil `AuthContext` is always denied;
+1. no identity, no decision: when the input carries no `principal`, no rule may match, so
+   the default answers. Deny by default covers this case for free: keep it that way;
 2. `article:read`: every authenticated caller may read;
-3. `article:create`: only principals on the `articleCreators` list — users are identified by
+3. `article:create`: only principals in the `article_creators` set — users are identified by
    **email**, M2M services by **service id**. Alice and `svc-orders` are on it; Bob is not;
 4. anything else: denied. **Deny by default** is the only safe default for authorization.
 
-The specification is `middleware/policy_test.go` (ships red). Your own prompt, from this checklist:
+The specification is `middleware/policy_test.go` (ships red; the Go tests call your Rego
+through `Can`). Your own prompt, from this checklist:
 
 | Element | Must appear in the prompt |
 |---|---|
-| Modifiable file | `middleware/policy.go`, the `Can` function only |
-| The rules | the four rules above |
-| Forbidden | tests, handlers, the rest of `middleware/`, `iam-mock/` |
+| Modifiable file | `policies/warehouse.rego`, adding rules under the given `default` |
+| The rules | the four rules above, plus the input document shape from the file header |
+| Forbidden | tests, all Go code, the rest of `middleware/` and `policies/`, `iam-mock/` |
 | Required AI output | show the diff |
 
 Then run the suite and rebuild the BC with your policy in it:
@@ -162,14 +168,14 @@ docker compose -f mic-integration/docker-compose.auth.yml up -d --build warehous
 says *you are in, it does not exist*. Three different questions, and now you have touched
 all three.
 
-✅ **Green when:** the whole suite is green, `git diff` on Go code touches only `Can`, Alice
-creates, Bob reads but cannot create.
+✅ **Green when:** the whole suite is green, `git diff` touches only `policies/warehouse.rego`,
+Alice creates, Bob reads but cannot create.
 
 ### ▸ Done when
 
 - [ ] Before login: `/api/articles` fails with `401 warehouse_bc_auth_required`.
 - [ ] After login: the list loads for Alice **and** Bob, responses carry `X-TS-ID` / `X-Workspace-ID`.
-- [ ] `docker compose run --build --rm test` fully green; Go diff touches only `Can`.
+- [ ] `docker compose run --build --rm test` fully green; the diff touches only `policies/warehouse.rego`.
 - [ ] Alice creates an article (`201`, same id in both stores); Bob gets `403` on create and `200` on read.
 - [ ] You can answer Q1-Q5 below.
 
@@ -216,9 +222,9 @@ Shut down at the end with `docker compose -f mic-integration/docker-compose.auth
 ## Scope & how to work
 
 You may modify exactly two things: the two TODOs in `mic-integration/auth-overlay.js`
-(Part 1) and the `Can` function in `middleware/policy.go` (Part 2). Everything else — tests,
-the rest of `middleware/`, handlers, `iam-mock/`, adapter, monolith — is given and off
-limits. If the AI proposes touching them, **stop**.
+(Part 1) and the rules in `policies/warehouse.rego` (Part 2). Everything else — tests, all
+the Go code (`middleware/`, `policies/policy.go`, handlers), `iam-mock/`, adapter, monolith —
+is given and off limits. If the AI proposes touching them, **stop**.
 
 ### Two hints while you work
 
@@ -228,16 +234,16 @@ limits. If the AI proposes touching them, **stop**.
 > territory)?
 
 > 💡 **Turn the code into a language you know.** The overlay is plain JavaScript and the
-> policy is Go — if either is opaque, ask the AI for an equivalent snippet in C#, Java,
-> TypeScript, or pseudocode first, understand it there, then come back.
+> policy is Rego, a declarative language — if either is opaque, ask the AI to restate it as
+> plain if/else pseudocode (or C#, Java, TypeScript) first, understand it there, then come back.
 
 Hold for restitution: **Q1** why is the initial `401` useful in the teaching path, instead
 of shipping the overlay already working? **Q2** why does the overlay propagate the *user's*
 token instead of letting the adapter mint an M2M token for everything? **Q3** `401`, `403`,
 `404`: which question does each one answer, and where did you meet each today? **Q4** why is
-deny-by-default the only safe default for `Can` — and where did you already meet that idea
-in this phase? **Q5** what changes in Phase 08, if the decision `Can` takes is already the
-right one?
+deny-by-default the only safe default for a policy — and where did you already meet that idea
+in this phase? **Q5** your rules are already Rego, the language of Phase 08's policy engine:
+what is left for Phase 08 to change?
 
 ---
 
@@ -254,16 +260,16 @@ Finished early? Pick one:
   `platform.m2m`) from `http://localhost:9001/oauth/token` and create an article with it:
   it works, because the *service* is on the creators list — and `X-TS-ID` says `svc-orders`,
   not a person. Who should be on that list in a real warehouse?
-- **Promote Bob.** Add Bob's email to `articleCreators`, rebuild the BC, and watch his `403`
-  become `201`. Then revert, and ask: who is allowed to edit this list in production, and
-  where should it live? (That question *is* Phase 08.)
+- **Promote Bob.** Add Bob's email to `article_creators` in the policy file, rebuild the BC,
+  and watch his `403` become `201`. Then revert, and ask: who is allowed to edit this file in
+  production, and why should changing it not require a rebuild? (That question *is* Phase 08.)
 
 ---
 
 ## Solutions
 
 Reference implementations: [`solutions/auth_overlay.expected.js`](./solutions/auth_overlay.expected.js)
-(Part 1), [`solutions/policy_can.expected.go.txt`](./solutions/policy_can.expected.go.txt)
+(Part 1), [`solutions/warehouse.expected.rego`](./solutions/warehouse.expected.rego)
 (Part 2), walkthrough and Q1-Q5 answers in [`solutions/README.md`](./solutions/README.md).
 **Open them only after your own green** — use as a checklist, not a copy source.
 
@@ -271,8 +277,9 @@ Reference implementations: [`solutions/auth_overlay.expected.js`](./solutions/au
 
 ## Next phase
 
-→ **Phase 08** keeps your policy's *decision* and changes its *home*: OPA/Rego, where the
-rules become data — versioned, auditable, and changeable without rebuilding the BC.
+→ **Phase 08** keeps your rules and changes their *home*: today `warehouse.rego` is compiled
+into the BC; there it is served by a policy engine — versioned, auditable, and changeable
+without rebuilding the BC.
 
 ---
 
