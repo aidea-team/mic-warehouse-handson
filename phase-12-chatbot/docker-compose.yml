@@ -1,0 +1,139 @@
+# Phase 12 (teacher demo, not published): the Warehouse chatbot inside MIC.
+# Requires OPENAI_API_KEY in ./.env (never committed).
+services:
+  integration-mysql:
+    image: mysql:8.0
+    container_name: phase12-integration-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - phase12_integration_mysql:/var/lib/mysql
+      - ../phase-01-monolith/database/schema.sql:/docker-entrypoint-initdb.d/01-mic-schema.sql:ro
+      - ../phase-01-monolith/database/seed.sql:/docker-entrypoint-initdb.d/02-mic-seed.sql:ro
+      - ./warehouse-init.sql:/docker-entrypoint-initdb.d/03-warehouse-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    networks:
+      default:
+        aliases:
+          - mysql
+          - warehouse-mysql
+
+  iam-mock:
+    build: ./iam-mock
+    container_name: phase12-iam-mock
+    ports:
+      - "9001:9001"
+    environment:
+      ASPNETCORE_URLS: http://+:9001
+      IAM_ISSUER: http://iam-mock:9001
+      IAM_KEY_ID: tsid-mock-rs512-2026
+      IAM_USER_CLIENT_ID: 11111111-2222-4333-8444-555555555555
+
+  mic-app:
+    build:
+      context: ../phase-01-monolith
+    container_name: phase12-mic-app
+    environment:
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: mic
+      DB_USER: root
+      DB_PASS: root
+    depends_on:
+      integration-mysql:
+        condition: service_healthy
+
+  warehouse-bc:
+    build: .
+    container_name: phase12-warehouse-bc
+    ports:
+      - "8083:8081"
+    environment:
+      LEGACY_DB_HOST: integration-mysql
+      LEGACY_DB_PORT: "3306"
+      LEGACY_DB_USER: root
+      LEGACY_DB_PASSWORD: root
+      LEGACY_DB_NAME: mic
+      WAREHOUSE_DB_HOST: integration-mysql
+      WAREHOUSE_DB_PORT: "3306"
+      WAREHOUSE_DB_USER: root
+      WAREHOUSE_DB_PASSWORD: root
+      WAREHOUSE_DB_NAME: warehouse_db
+      READ_MODE: warehouse
+      IAM_ISSUER: http://iam-mock:9001
+      IAM_JWKS_URL: http://iam-mock:9001/.well-known/jwks.json
+      IAM_ALLOWED_CLIENT_IDS: 11111111-2222-4333-8444-555555555555,svc-orders,svc-warehouse-agent
+    depends_on:
+      integration-mysql:
+        condition: service_healthy
+      iam-mock:
+        condition: service_started
+
+  # Phase 11's MCP server, long-lived over Streamable HTTP for the backend.
+  mcp-server:
+    build: ./mcp-server
+    container_name: phase12-mcp-server
+    environment:
+      MCP_TRANSPORT: http
+      MCP_HTTP_ADDR: ":8090"
+      BC_BASE_URL: http://warehouse-bc:8081
+      IAM_TOKEN_URL: http://iam-mock:9001/oauth/token
+      MCP_CLIENT_ID: svc-warehouse-agent
+      MCP_CLIENT_SECRET: demo
+    depends_on:
+      warehouse-bc:
+        condition: service_started
+
+  # The agent loop: OpenAI Agents SDK, tools discovered from the MCP server.
+  chatbot-backend:
+    build: ./chatbot-backend
+    container_name: phase12-chatbot-backend
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      MCP_URL: http://mcp-server:8090
+    depends_on:
+      mcp-server:
+        condition: service_started
+
+  strangler-facade:
+    image: nginx:1.27-alpine
+    container_name: phase12-strangler-facade
+    ports:
+      - "8081:80"
+    volumes:
+      - ./mic-integration/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./mic-integration/chat-overlay.js:/etc/nginx/chat-overlay.js:ro
+    depends_on:
+      mic-app:
+        condition: service_started
+      chatbot-backend:
+        condition: service_started
+
+  # One-time copy of the legacy articles into the warehouse store (same ids):
+  #   docker compose --profile tools run --rm backfill-articles
+  backfill-articles:
+    image: mysql:8.0
+    profiles: ["tools"]
+    volumes:
+      - ./backfill-articles.sql:/backfill-articles.sql:ro
+    entrypoint: ["sh", "-c", "mysql -hintegration-mysql -uroot -proot < /backfill-articles.sql"]
+    depends_on:
+      integration-mysql:
+        condition: service_healthy
+
+  adminer:
+    image: adminer:latest
+    container_name: phase12-adminer
+    ports:
+      - "8082:8080"
+    depends_on:
+      integration-mysql:
+        condition: service_healthy
+
+volumes:
+  phase12_integration_mysql:

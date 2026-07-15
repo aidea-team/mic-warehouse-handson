@@ -20,6 +20,8 @@ Lesson 10 is split by phase, each phase as **two branches** (starting point + re
 | `lezione-10-fase-9-soluzione` | Phase 9 with the worked solutions. |
 | `lezione-10-fase-11` | Phase 11 starting point (includes Phase 9). No solutions. |
 | `lezione-10-fase-11-soluzione` | Phase 11 with the worked solutions. |
+| `lezione-10-fase-12` | Phase 12, the closing demo (includes Phase 11). Needs your own `OPENAI_API_KEY`. |
+| `lezione-10-fase-12-soluzione` | Same content: Phase 12 is a demo, there is no exercise to solve. |
 
 Build your own work first. Reach for the solution branch only afterwards.
 
@@ -36,6 +38,7 @@ Build your own work first. Reach for the solution branch only afterwards.
 | CP7 — Protect | [`phase-07-auth/`](./phase-07-auth/README.md) | *(Lesson 9)* The **identity envelope** (login, JWT/JWKS) and the **first policy**. |
 | CP9 — Publish | [`phase-09-events/`](./phase-09-events/README.md) | *(This lesson, activity 1)* The dual-write retires; facts travel as Hermes Data Products. |
 | **CP11 — Expose** | [**`phase-11-mcp/`**](./phase-11-mcp/README.md) | **This lesson:** write the BC's **MCP tools**: schema, description, handler; then talk to your warehouse through an AI agent. |
+| CP12 — Close the loop | [`phase-12-chatbot/`](./phase-12-chatbot/README.md) | *(This lesson, demo)* A chatbot inside MIC whose only capabilities are the Phase 11 tools, behind the Phase 07 identity and policy. |
 
 **Where to start:** open [`phase-11-mcp/README.md`](./phase-11-mcp/README.md).
 Phase 9 and everything before it are included as context.
